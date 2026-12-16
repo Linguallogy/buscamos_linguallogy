@@ -21,8 +21,11 @@ create table if not exists public.comerciales (
   perfil          text,
   origen          text,
   consentimiento  boolean not null default false,
-  notas           text                              -- notas internas
+  notas           text,                             -- notas internas
+  dedupe_key      text unique                       -- evita duplicados por doble envío (lo rellena el servidor)
 );
+-- Si la tabla ya existía con la versión anterior de este archivo:
+alter table public.comerciales add column if not exists dedupe_key text unique;
 alter table public.comerciales enable row level security;
 grant usage on schema public to service_role;
 grant select, insert, update, delete on table public.comerciales to service_role;

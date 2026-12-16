@@ -62,9 +62,21 @@ export default async (req) => {
       if (q.ok) { const [d] = await q.json(); if (d?.id) return json(200, { ok: true, ref: `C-${d.id}`, duplicate: true }); }
     } catch (e) { console.error("supabase: comprobación de duplicados", String(e).slice(0, 200)); }
     try {
-      const r = await fetch(`${SB_URL}/rest/v1/comerciales`, { method: "POST", headers: { ...sbAuth(SB_KEY), "Content-Type": "application/json", Prefer: "return=representation" }, body: JSON.stringify(row) });
+      // Clave única en la base: dos envíos simultáneos del mismo email en la misma franja de 30 min no crean dos filas
+      const dedupe_key = `${email}|${Math.floor(Date.now() / (30 * 60 * 1000))}`;
+      const ins = (body) => fetch(`${SB_URL}/rest/v1/comerciales`, { method: "POST", headers: { ...sbAuth(SB_KEY), "Content-Type": "application/json", Prefer: "return=representation" }, body: JSON.stringify(body) });
+      let r = await ins({ ...row, dedupe_key });
+      if (r.status === 409) { // ya existe: devolvemos el número de la primera solicitud, sin segundo email
+        const q = await fetch(`${SB_URL}/rest/v1/comerciales?select=id&dedupe_key=eq.${encodeURIComponent(dedupe_key)}&limit=1`, { headers: sbAuth(SB_KEY) });
+        const [d] = q.ok ? await q.json() : [];
+        return json(200, { ok: true, ref: d?.id ? `C-${d.id}` : "C-?", duplicate: true });
+      }
+      if (r.status === 400) { // tabla creada con la versión anterior del SQL (sin columna dedupe_key): guardamos igualmente
+        const t = await r.text(); console.error("supabase", 400, t.slice(0, 200));
+        if (t.includes("dedupe_key")) r = await ins(row);
+      }
       if (r.ok) { const [s] = await r.json(); id = s?.id ?? null; stored = true; }
-      else console.error("supabase", r.status, (await r.text()).slice(0, 300));
+      else if (!r.bodyUsed) console.error("supabase", r.status, (await r.text()).slice(0, 300));
     } catch (e) { console.error("supabase: sin conexión", String(e).slice(0, 200)); }
   } else console.error("config: falta SUPABASE_URL o SUPABASE_SERVICE_KEY");
 
