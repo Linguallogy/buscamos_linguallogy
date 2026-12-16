@@ -1,6 +1,7 @@
 // Netlify Function: solicitud de colaborador/a comercial (buscamos.linguallogy.com/comercial).
 // Orden: 1) guarda en Supabase (tabla comerciales), 2) email completo a info@, 3) aviso corto a Telegram,
 // 4) acuse al candidato. Si Supabase falla, la solicitud igualmente llega por email: no se pierde.
+// Si falla el email, Telegram avisa de revisar Supabase. Telegram solo recibe referencia, vía y estado (sin datos personales).
 // Variables de entorno (las mismas que /api/candidatura): SUPABASE_URL, SUPABASE_SERVICE_KEY,
 // TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, RESEND_API_KEY, MAIL_FROM, MAIL_TO (opcional)
 
@@ -23,6 +24,7 @@ export default async (req) => {
   if (req.method !== "POST") return json(405, { error: "method" });
   let c;
   try { c = await req.json(); } catch { return json(400, { error: "json" }); }
+  if (!c || typeof c !== "object" || Array.isArray(c)) return json(400, { error: "json" });
   if (str(c.web_hp)) return json(200, { ok: true }); // trampa para bots: fingimos éxito y no guardamos nada
 
   const vias = arr(c.vias, 2).filter((v) => v === "A" || v === "B");
@@ -35,6 +37,9 @@ export default async (req) => {
   if (!str(c.region)) errs.push("region");
   if (!str(c.sector)) errs.push("sector");
   if (c.consent !== true) errs.push("consent");
+  // preguntas obligatorias de cada vía (las mismas que exige el formulario)
+  if (vias.includes("A")) { if (!arr(c.a_quien).length) errs.push("a_quien"); if (!arr(c.a_relacion).length) errs.push("a_relacion"); }
+  if (vias.includes("B")) { if (!arr(c.b_vendido).length) errs.push("b_vendido"); if (!arr(c.b_anos, 3).length) errs.push("b_anos"); if (!arr(c.b_habla).length) errs.push("b_habla"); }
   if (errs.length) return json(400, { error: "fields", fields: errs });
 
   const row = {
@@ -50,6 +55,12 @@ export default async (req) => {
   const SB_URL = String(process.env.SUPABASE_URL || "").trim().replace(/\/+$/, "");
   const SB_KEY = String(process.env.SUPABASE_SERVICE_KEY || "").trim();
   if (SB_URL && SB_KEY) {
+    // Duplicados: si el mismo email envió una solicitud en los últimos 30 minutos, no la repetimos
+    try {
+      const since = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+      const q = await fetch(`${SB_URL}/rest/v1/comerciales?select=id&email=eq.${encodeURIComponent(email)}&created_at=gte.${encodeURIComponent(since)}&order=id.desc&limit=1`, { headers: sbAuth(SB_KEY) });
+      if (q.ok) { const [d] = await q.json(); if (d?.id) return json(200, { ok: true, ref: `C-${d.id}`, duplicate: true }); }
+    } catch (e) { console.error("supabase: comprobación de duplicados", String(e).slice(0, 200)); }
     try {
       const r = await fetch(`${SB_URL}/rest/v1/comerciales`, { method: "POST", headers: { ...sbAuth(SB_KEY), "Content-Type": "application/json", Prefer: "return=representation" }, body: JSON.stringify(row) });
       if (r.ok) { const [s] = await r.json(); id = s?.id ?? null; stored = true; }
@@ -87,7 +98,7 @@ export default async (req) => {
     await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_id: process.env.TELEGRAM_CHAT_ID, disable_web_page_preview: true,
-        text: `🤝 Nueva solicitud comercial ${ref}\nVía: ${vias.join(" + ")}\nSector: ${row.sector}\nZonas: ${row.zonas.join(", ") || "-"}\nOrigen: ${row.origen}\n${stored ? "Guardada en Supabase (tabla comerciales)." : "⚠️ No se guardó en Supabase: revisa el email."}\nDetalle completo en info@linguallogy.com` }),
+        text: `Nueva solicitud comercial ${ref}\nVía: ${vias.join(" + ")}\nBase de datos: ${stored ? "guardada" : "NO guardada"}\nEmail a info@: ${mailed ? "enviado" : "NO enviado"}\n${mailed ? "Detalle completo en info@linguallogy.com" : "Revisa la tabla comerciales en Supabase"}` }),
     });
   } catch (e) { console.error("telegram"); }
 
