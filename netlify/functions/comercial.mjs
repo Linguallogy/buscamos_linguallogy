@@ -1,7 +1,7 @@
 // Netlify Function: solicitud de colaborador/a comercial (buscamos.linguallogy.com/comercial).
 // Orden: 1) guarda en Supabase (tabla comerciales), 2) email completo a info@, 3) aviso corto a Telegram,
 // 4) acuse al candidato. Si Supabase falla, la solicitud igualmente llega por email: no se pierde.
-// Si falla el email, Telegram avisa de revisar Supabase. Telegram solo recibe referencia, vía y estado (sin datos personales).
+// Telegram recibe la solicitud completa (como el email) y el estado de la base y del email.
 // Variables de entorno (las mismas que /api/candidatura): SUPABASE_URL, SUPABASE_SERVICE_KEY,
 // TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, RESEND_API_KEY, MAIL_FROM, MAIL_TO (opcional)
 
@@ -105,12 +105,18 @@ export default async (req) => {
 
   if (!stored && !mailed) return json(500, { error: "deliver" }); // la página mostrará el plan B (copiar texto / abrir correo)
 
-  // 3) Telegram: aviso corto, sin datos de contacto
+  // 3) Telegram: la solicitud completa, igual que el email
   try {
     await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_id: process.env.TELEGRAM_CHAT_ID, disable_web_page_preview: true,
-        text: `Nueva solicitud comercial ${ref}\nVía: ${vias.join(" + ")}\nBase de datos: ${stored ? "guardada" : "NO guardada"}\nEmail a info@: ${mailed ? "enviado" : "NO enviado"}\n${mailed ? "Detalle completo en info@linguallogy.com" : "Revisa la tabla comerciales en Supabase"}` }),
+        text: (() => {
+          const lines = L.filter(([k]) => k !== "Guardada en la base de datos" && k !== "Referencia" && k !== "Protección de datos")
+            .map(([k, v]) => `${k}: ${String(v).slice(0, 700)}`);
+          const t = [`Nueva solicitud comercial ${ref}`, "", ...lines, "",
+            `Base de datos: ${stored ? "guardada" : "NO guardada"}`, `Email a info@: ${mailed ? "enviado" : "NO enviado"}`].join("\n");
+          return t.length > 4000 ? t.slice(0, 3990) + "\n[...]" : t;
+        })() }),
     });
   } catch (e) { console.error("telegram"); }
 
